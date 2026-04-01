@@ -1,0 +1,7 @@
+{
+  "permissions": {
+    "allow": [
+      "mcp__gsc__gsc_top_queries"
+    ]
+  }
+}

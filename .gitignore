@@ -1,0 +1,5 @@
+node_modules/
+dist/
+*.json.bak
+client_secret*.json
+.env
