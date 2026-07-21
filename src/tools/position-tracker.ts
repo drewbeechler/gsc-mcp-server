@@ -5,8 +5,9 @@
 
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { ResponseFormat, getDateRange, DEFAULT_ROW_LIMIT, truncateResponse, formatDate, DATA_LAG_DAYS } from "../constants.js";
-import { executeQuery, getSiteUrl, buildFilters, formatMarkdownTable, formatCtr, formatPosition } from "../gsc.js";
+import { ResponseFormat, formatDate, DATA_LAG_DAYS } from "../constants.js";
+import { executeQuery, getSiteUrl, buildFilters, formatMarkdownTable, formatPosition } from "../gsc.js";
+import { rowLimitField } from "../schema.js";
 import type { SearchAnalyticsRow } from "../types.js";
 
 export function registerPositionTracker(server: McpServer): void {
@@ -22,10 +23,13 @@ Args:
   - site_url (string, optional): GSC property URL. Defaults to GSC_SITE_URL env var.
   - page_filter (string, optional): Scope to URLs containing this string.
   - query_filter (string, optional): Scope to queries containing this string.
-  - current_start / current_end (string, optional): Current period. Default: last 28 days.
-  - prior_start / prior_end (string, optional): Prior period. Default: 28 days before current period.
-  - row_limit (number, optional): Max rows. Default: 25.
+  - current_start / current_end (string, optional): Current period. Default: last N days (see days).
+  - prior_start / prior_end (string, optional): Prior period. Default: the N days immediately before the current period.
+  - days (number, optional): Window length for each period when dates aren't given. Default: 28.
+  - row_limit (number, optional): Max rows. Default: 1000 (max 25000).
   - response_format (string, optional): "markdown" or "json". Default: "markdown".
+
+Note: for richer per-metric deltas (impressions/clicks/CTR + %change) and rolling baselines, prefer gsc_compare_performance.
 
 Returns:
   Current vs prior position, delta, click/impression changes. Significant movers (±5 positions) are flagged.`,
@@ -37,7 +41,8 @@ Returns:
         current_end: z.string().optional().describe("Current period end YYYY-MM-DD"),
         prior_start: z.string().optional().describe("Prior period start YYYY-MM-DD"),
         prior_end: z.string().optional().describe("Prior period end YYYY-MM-DD"),
-        row_limit: z.number().int().min(1).max(1000).default(DEFAULT_ROW_LIMIT).describe("Max rows"),
+        days: z.number().int().min(1).default(28).describe("Window length in days for each period when dates aren't given. Default 28."),
+        row_limit: rowLimitField,
         response_format: z.nativeEnum(ResponseFormat).default(ResponseFormat.MARKDOWN).describe("Output format"),
       },
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
@@ -51,16 +56,17 @@ Returns:
         const lagEnd = new Date(now);
         lagEnd.setDate(lagEnd.getDate() - DATA_LAG_DAYS);
 
+        const windowDays = params.days;
         const currentEnd = params.current_end ?? formatDate(lagEnd);
         const currentStartDate = new Date(currentEnd);
-        currentStartDate.setDate(currentStartDate.getDate() - 28);
+        currentStartDate.setDate(currentStartDate.getDate() - (windowDays - 1));
         const currentStart = params.current_start ?? formatDate(currentStartDate);
 
         const priorEndDate = new Date(currentStart);
         priorEndDate.setDate(priorEndDate.getDate() - 1);
         const priorEnd = params.prior_end ?? formatDate(priorEndDate);
         const priorStartDate = new Date(priorEnd);
-        priorStartDate.setDate(priorStartDate.getDate() - 28);
+        priorStartDate.setDate(priorStartDate.getDate() - (windowDays - 1));
         const priorStart = params.prior_start ?? formatDate(priorStartDate);
 
         const filters = buildFilters({
@@ -115,12 +121,12 @@ Returns:
         }
 
         if (params.response_format === ResponseFormat.JSON) {
-          const text = truncateResponse(JSON.stringify({
+          const text = JSON.stringify({
             currentPeriod: { start: currentStart, end: currentEnd },
             priorPeriod: { start: priorStart, end: priorEnd },
             dimension,
             comparisons,
-          }, null, 2));
+          }, null, 2);
           return { content: [{ type: "text", text }] };
         }
 
@@ -156,7 +162,7 @@ Returns:
         ]);
         text += formatMarkdownTable(headers, tableRows);
 
-        return { content: [{ type: "text", text: truncateResponse(text) }] };
+        return { content: [{ type: "text", text }] };
       } catch (error) {
         return { content: [{ type: "text", text: `Error: ${error instanceof Error ? error.message : String(error)}` }], isError: true };
       }

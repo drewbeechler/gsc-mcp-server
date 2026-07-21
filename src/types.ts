@@ -22,6 +22,8 @@ export interface GSCQueryParams {
   startRow?: number;
   type?: "web" | "image" | "video" | "news" | "discover" | "googleNews";
   dataState?: "all" | "final";
+  /** When true, page through in MAX_ROW_LIMIT batches and return the full set. */
+  fetchAll?: boolean;
 }
 
 export interface DimensionFilterGroup {
@@ -29,11 +31,26 @@ export interface DimensionFilterGroup {
   filters: DimensionFilter[];
 }
 
+/** Operators supported by GSC dimensionFilterGroups. */
+export type FilterOperator =
+  | "equals"
+  | "contains"
+  | "notContains"
+  | "includingRegex"
+  | "excludingRegex";
+
 export interface DimensionFilter {
   dimension: string;
   operator: "contains" | "equals" | "notContains" | "notEquals" | "includingRegex" | "excludingRegex";
   expression: string;
 }
+
+/** Metric a result set can be sorted by (client-side). */
+export type SortMetric = "clicks" | "impressions" | "ctr" | "position";
+export type SortOrder = "asc" | "desc";
+
+/** Output format for file writes (R5). */
+export type OutputFormat = "markdown" | "json" | "csv";
 
 /** A GSC property (site) entry */
 export interface SiteEntry {
