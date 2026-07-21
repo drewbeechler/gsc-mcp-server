@@ -7,7 +7,15 @@
 
 import { google, searchconsole_v1, webmasters_v3 } from "googleapis";
 import { getAuthClient } from "./auth.js";
-import type { GSCQueryParams, SearchAnalyticsRow, SiteEntry } from "./types.js";
+import { MAX_ROW_LIMIT } from "./constants.js";
+import type {
+  GSCQueryParams,
+  SearchAnalyticsRow,
+  SiteEntry,
+  FilterOperator,
+  SortMetric,
+  SortOrder,
+} from "./types.js";
 
 let webmastersClient: webmasters_v3.Webmasters | null = null;
 let searchConsoleClient: searchconsole_v1.Searchconsole | null = null;
@@ -45,34 +53,83 @@ export function getSiteUrl(siteUrl?: string): string {
 
 /**
  * Execute a searchAnalytics.query request and return normalized rows.
+ *
+ * Honors dataState and type (previously declared but never sent). When
+ * `fetchAll` is set, pages through in MAX_ROW_LIMIT batches until the API
+ * returns a short batch, concatenating everything into one result set.
  */
 export async function executeQuery(params: GSCQueryParams): Promise<SearchAnalyticsRow[]> {
   const client = await getWebmastersClient();
 
+  const baseBody = {
+    startDate: params.startDate,
+    endDate: params.endDate,
+    dimensions: params.dimensions,
+    dimensionFilterGroups: params.dimensionFilterGroups,
+    type: params.type,
+    dataState: params.dataState,
+  };
+
   try {
+    if (params.fetchAll) {
+      const all: SearchAnalyticsRow[] = [];
+      let startRow = params.startRow ?? 0;
+      // Page until a batch comes back short of the max — that's the last page.
+      for (;;) {
+        const response = await client.searchanalytics.query({
+          siteUrl: params.siteUrl,
+          requestBody: { ...baseBody, rowLimit: MAX_ROW_LIMIT, startRow },
+        });
+        const batch = normalizeRows(response.data?.rows);
+        all.push(...batch);
+        if (batch.length < MAX_ROW_LIMIT) break;
+        startRow += MAX_ROW_LIMIT;
+      }
+      return all;
+    }
+
     const response = await client.searchanalytics.query({
       siteUrl: params.siteUrl,
       requestBody: {
-        startDate: params.startDate,
-        endDate: params.endDate,
-        dimensions: params.dimensions,
-        dimensionFilterGroups: params.dimensionFilterGroups,
+        ...baseBody,
         rowLimit: params.rowLimit,
         startRow: params.startRow,
       },
     });
-
-    const rows = response.data?.rows ?? [];
-    return rows.map((row) => ({
-      keys: row.keys ?? [],
-      clicks: row.clicks ?? 0,
-      impressions: row.impressions ?? 0,
-      ctr: row.ctr ?? 0,
-      position: row.position ?? 0,
-    }));
+    return normalizeRows(response.data?.rows);
   } catch (error) {
     throw normalizeGscError(error);
   }
+}
+
+/** Normalize raw API rows into our SearchAnalyticsRow shape. */
+function normalizeRows(
+  rows: webmasters_v3.Schema$ApiDataRow[] | undefined
+): SearchAnalyticsRow[] {
+  return (rows ?? []).map((row) => ({
+    keys: row.keys ?? [],
+    clicks: row.clicks ?? 0,
+    impressions: row.impressions ?? 0,
+    ctr: row.ctr ?? 0,
+    position: row.position ?? 0,
+  }));
+}
+
+/**
+ * Sort rows client-side by a metric. The GSC API does not sort beyond its
+ * default (clicks desc), so any impression/CTR/position ordering happens here.
+ *
+ * Note: sorting only reorders the rows that were fetched. To rank the full set
+ * by a non-clicks metric, fetch a large enough window (high row_limit or
+ * fetch_all) so the rows that matter are present before sorting.
+ */
+export function sortRows(
+  rows: SearchAnalyticsRow[],
+  sortBy: SortMetric = "clicks",
+  order: SortOrder = "desc"
+): SearchAnalyticsRow[] {
+  const sorted = [...rows].sort((a, b) => a[sortBy] - b[sortBy]); // ascending
+  return order === "asc" ? sorted : sorted.reverse();
 }
 
 /**
@@ -117,21 +174,33 @@ export async function inspectUrl(
 
 /**
  * Build dimension filter groups from common filter params.
+ * Page and query filters accept an operator (default "contains"), so callers
+ * can do exact matches (equals), exclusions (notContains), or regex.
  * Returns undefined if no filters are active.
  */
 export function buildFilters(options: {
   pageFilter?: string;
+  pageOperator?: FilterOperator;
   queryFilter?: string;
+  queryOperator?: FilterOperator;
   device?: string;
   country?: string;
 }): GSCQueryParams["dimensionFilterGroups"] | undefined {
-  const filters: Array<{ dimension: string; operator: string; expression: string }> = [];
+  const filters: DimensionFilterInput[] = [];
 
   if (options.pageFilter) {
-    filters.push({ dimension: "page", operator: "contains", expression: options.pageFilter });
+    filters.push({
+      dimension: "page",
+      operator: options.pageOperator ?? "contains",
+      expression: options.pageFilter,
+    });
   }
   if (options.queryFilter) {
-    filters.push({ dimension: "query", operator: "contains", expression: options.queryFilter });
+    filters.push({
+      dimension: "query",
+      operator: options.queryOperator ?? "contains",
+      expression: options.queryFilter,
+    });
   }
   if (options.device) {
     filters.push({ dimension: "device", operator: "equals", expression: options.device.toUpperCase() });
@@ -142,16 +211,13 @@ export function buildFilters(options: {
 
   if (filters.length === 0) return undefined;
 
-  return [
-    {
-      groupType: "and",
-      filters: filters.map((f) => ({
-        dimension: f.dimension,
-        operator: f.operator as "contains" | "equals",
-        expression: f.expression,
-      })),
-    },
-  ];
+  return [{ groupType: "and", filters }];
+}
+
+interface DimensionFilterInput {
+  dimension: string;
+  operator: FilterOperator;
+  expression: string;
 }
 
 /**

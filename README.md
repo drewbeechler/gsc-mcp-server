@@ -4,21 +4,29 @@ A [Model Context Protocol](https://modelcontextprotocol.io/) server that gives C
 
 ## What You Get
 
-**9 tools** that cover the full range of GSC data analysis:
+**10 tools** that cover the full range of GSC data analysis:
 
 | Tool | What it does |
 |---|---|
-| `gsc_query_performance` | Flexible raw queries with full filter control — dimensions, date ranges, device, country |
+| `gsc_query_performance` | Flexible raw queries with full control — dimensions, filters, sort, pagination, file output |
 | `gsc_top_pages` | Top performing pages ranked by clicks, impressions, CTR, or position |
-| `gsc_top_queries` | Top search queries driving traffic to your site |
-| `gsc_page_queries` | "What queries does this page rank for?" |
+| `gsc_top_queries` | Top search queries by clicks *or impressions* (includes zero-click queries) |
+| `gsc_page_queries` | "What queries does this page rank for?" (exact or contains URL match) |
 | `gsc_query_pages` | "Which pages rank for this query?" — cannibalization detection |
+| `gsc_compare_performance` | **Period-over-period & rolling-baseline comparison** — per-query/page deltas, %change |
 | `gsc_position_tracker` | Compare two date ranges to find ranking changes — flags significant movers |
 | `gsc_ctr_analysis` | Quick wins: pages with high impressions but low CTR (title/meta optimization targets) |
 | `gsc_list_sites` | List all GSC properties your account can access |
 | `gsc_inspect_url` | Check index status, crawl info, mobile usability, and rich results for any URL |
 
-All tools support `response_format: "markdown" | "json"` and a `site_url` parameter for multi-site use.
+All query tools support `response_format: "markdown" | "json"`, a `site_url` parameter for multi-site use, and these shared capabilities:
+
+- **Flexible date ranges** — `days: 90` for an arbitrary lookback (never capped), or explicit `start_date`/`end_date`. Default window is 28 days.
+- **Any-metric sort** — `sort_by: impressions | clicks | ctr | position` with `sort_order`. Impression sorts fetch the full result set first, so high-impression zero-click terms are never buried.
+- **Row limits & pagination** — `row_limit` defaults to 1000 (max 25000), plus `start_row` and `fetch_all: true` to auto-paginate result sets larger than 25000 rows.
+- **Dimension filters with operators** — `page_filter`/`query_filter` each take an operator (`equals`, `contains`, `notContains`, `includingRegex`, `excludingRegex`). Use `equals` for an exact single-URL match; `notContains` for non-branded splits.
+- **File output** — large results (or any call with `output_path`) are written to disk as `csv`/`json`/`markdown` (`output_format`) and a preview + file path is returned, instead of truncating. Files default to `./gsc-exports/` (override with `GSC_OUTPUT_DIR`).
+- **Data freshness** — `data_state: all` includes the freshest 2–3 days of (incomplete, upward-revising) data; default is `final`.
 
 ## Example Usage
 
@@ -29,6 +37,8 @@ Once configured, just ask Claude things like:
 - "Find pages with high impressions but low CTR — where can I improve titles?"
 - "Which of my pages rank for 'venture studio'? Is there cannibalization?"
 - "How have my rankings changed compared to last month?"
+- "Which queries lost the most impressions this week vs. the prior week?"
+- "Compare this week's queries to the 6-week rolling average — what's declining?"
 - "Is this URL indexed by Google?"
 
 ## Quick Start
@@ -130,6 +140,7 @@ This opens an interactive UI where you can test any tool. Try `gsc_list_sites` f
 |---|---|---|
 | `GSC_OAUTH_SECRETS_FILE` | Yes | Path to your `client_secrets.json` from Google Cloud |
 | `GSC_SITE_URL` | No | Default GSC property (e.g., `sc-domain:example.com`). Can also be passed per-tool call. |
+| `GSC_OUTPUT_DIR` | No | Directory for file exports of large result sets. Defaults to `./gsc-exports/` under the server's working directory. |
 
 You can set these in a `.env` file in the project root — the server loads it automatically via `dotenv`.
 

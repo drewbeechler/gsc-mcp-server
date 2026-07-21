@@ -3,3 +3,4 @@ dist/
 *.json.bak
 client_secret*.json
 .env
+gsc-exports/

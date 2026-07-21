@@ -4,7 +4,7 @@
 
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { ResponseFormat, truncateResponse } from "../constants.js";
+import { ResponseFormat } from "../constants.js";
 import { listSites, formatMarkdownTable } from "../gsc.js";
 
 export function registerListSites(server: McpServer): void {
@@ -35,7 +35,7 @@ Returns:
         }
 
         if (params.response_format === ResponseFormat.JSON) {
-          const text = truncateResponse(JSON.stringify({ sites, total: sites.length }, null, 2));
+          const text = JSON.stringify({ sites, total: sites.length }, null, 2);
           return { content: [{ type: "text", text }] };
         }
 

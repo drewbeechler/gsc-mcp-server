@@ -1,87 +1,101 @@
 /**
- * gsc_top_queries — Top queries driving traffic.
+ * gsc_top_queries — Top search queries driving traffic (or impressions).
  */
 
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { ResponseFormat, getDateRange, DEFAULT_ROW_LIMIT, truncateResponse } from "../constants.js";
-import { executeQuery, getSiteUrl, buildFilters, formatMarkdownTable, formatCtr, formatPosition } from "../gsc.js";
+import { resolveDateRange, MAX_ROW_LIMIT } from "../constants.js";
+import { executeQuery, getSiteUrl, buildFilters, sortRows, formatCtr, formatPosition } from "../gsc.js";
+import { renderResult } from "../output.js";
+import {
+  siteUrlField, startDateField, endDateField, daysField,
+  sortByField, sortOrderField, rowLimitField, fetchAllField,
+  pageFilterField, pageFilterOperatorField, deviceField, countryField,
+  dataStateField, responseFormatField, outputFormatField, outputPathField,
+} from "../schema.js";
 
 export function registerTopQueries(server: McpServer): void {
   server.registerTool(
     "gsc_top_queries",
     {
       title: "GSC Top Queries",
-      description: `Get top search queries driving traffic to your site.
+      description: `Get top search queries by clicks, impressions, CTR, or position.
 
-Args:
-  - site_url (string, optional): GSC property URL. Defaults to GSC_SITE_URL env var.
-  - start_date / end_date (string, optional): Date range YYYY-MM-DD. Default: last 28 days.
-  - sort_by (string, optional): Sort by "clicks", "impressions", or "position". Default: "clicks".
-  - row_limit (number, optional): Max queries to return. Default: 25.
-  - page_filter (string, optional): Scope to a specific page URL.
-  - device (string, optional): Filter by device type.
-  - response_format (string, optional): "markdown" or "json". Default: "markdown".
+Defaults & limits: row_limit defaults to 1000 (max 25000). Date range defaults to the last 28 days. Sort defaults to clicks desc, and zero-click queries ARE included.
 
-Returns:
-  Queries with clicks, impressions, CTR, and average position.`,
+For an impressions investigation, set sort_by: impressions (or metric: impressions) — the tool fetches the full query set before ranking so high-impression / zero-click terms are not buried. Use fetch_all for more than 25000 queries.
+
+Args include: days, sort_by (alias: metric), sort_order, page_filter (+operator), device, country, data_state, output_format, output_path.
+
+Returns queries with clicks, impressions, CTR, and average position.`,
       inputSchema: {
-        site_url: z.string().optional().describe("GSC property URL"),
-        start_date: z.string().optional().describe("Start date YYYY-MM-DD"),
-        end_date: z.string().optional().describe("End date YYYY-MM-DD"),
-        sort_by: z.enum(["clicks", "impressions", "position"]).default("clicks").describe("Sort metric"),
-        row_limit: z.number().int().min(1).max(1000).default(DEFAULT_ROW_LIMIT).describe("Max queries to return"),
-        page_filter: z.string().optional().describe("Scope to URLs containing this string"),
-        device: z.enum(["desktop", "mobile", "tablet"]).optional().describe("Filter by device type"),
-        response_format: z.nativeEnum(ResponseFormat).default(ResponseFormat.MARKDOWN).describe("Output format"),
+        site_url: siteUrlField,
+        start_date: startDateField,
+        end_date: endDateField,
+        days: daysField,
+        sort_by: sortByField,
+        metric: z.enum(["clicks", "impressions", "ctr", "position"]).optional()
+          .describe("Alias for sort_by. When set, overrides sort_by."),
+        sort_order: sortOrderField,
+        row_limit: rowLimitField,
+        fetch_all: fetchAllField,
+        page_filter: pageFilterField,
+        page_filter_operator: pageFilterOperatorField,
+        device: deviceField,
+        country: countryField,
+        data_state: dataStateField,
+        response_format: responseFormatField,
+        output_format: outputFormatField,
+        output_path: outputPathField,
       },
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     },
     async (params) => {
       try {
         const siteUrl = getSiteUrl(params.site_url);
-        const { startDate, endDate } = getDateRange(undefined, params.start_date, params.end_date);
+        const { startDate, endDate } = resolveDateRange({
+          days: params.days, startDate: params.start_date, endDate: params.end_date,
+        });
+
+        const sortBy = params.metric ?? params.sort_by;
+        const needsFullPool = sortBy !== "clicks";
 
         const rows = await executeQuery({
-          siteUrl,
-          startDate,
-          endDate,
+          siteUrl, startDate, endDate,
           dimensions: ["query"],
-          dimensionFilterGroups: buildFilters({ pageFilter: params.page_filter, device: params.device }),
-          rowLimit: params.row_limit,
+          dimensionFilterGroups: buildFilters({
+            pageFilter: params.page_filter,
+            pageOperator: params.page_filter_operator,
+            device: params.device,
+            country: params.country,
+          }),
+          rowLimit: needsFullPool ? MAX_ROW_LIMIT : params.row_limit,
+          fetchAll: params.fetch_all,
+          dataState: params.data_state,
         });
 
-        const sorted = [...rows].sort((a, b) => {
-          if (params.sort_by === "position") return a.position - b.position;
-          const key = params.sort_by as keyof typeof a;
-          return (b[key] as number) - (a[key] as number);
-        });
-
-        if (sorted.length === 0) {
-          return { content: [{ type: "text", text: "No query data found for the specified date range." }] };
-        }
-
-        if (params.response_format === ResponseFormat.JSON) {
-          const text = truncateResponse(JSON.stringify({ queries: sorted.map((r) => ({
-            query: r.keys[0], clicks: r.clicks, impressions: r.impressions, ctr: r.ctr, position: r.position,
-          })), startDate, endDate, sortedBy: params.sort_by }, null, 2));
-          return { content: [{ type: "text", text }] };
-        }
+        const sorted = sortRows(rows, sortBy, params.sort_order).slice(0, params.row_limit);
 
         const headers = ["#", "Query", "Clicks", "Impressions", "CTR", "Position"];
         const tableRows = sorted.map((row, i) => [
-          String(i + 1),
-          row.keys[0],
-          String(row.clicks),
-          String(row.impressions),
-          formatCtr(row.ctr),
-          formatPosition(row.position),
+          String(i + 1), row.keys[0], String(row.clicks), String(row.impressions),
+          formatCtr(row.ctr), formatPosition(row.position),
         ]);
+        const jsonRows = sorted.map((r) => ({
+          query: r.keys[0], clicks: r.clicks, impressions: r.impressions, ctr: r.ctr, position: r.position,
+        }));
 
-        let text = `# Top Queries by ${params.sort_by} (${startDate} to ${endDate})\n\n`;
-        text += formatMarkdownTable(headers, tableRows);
-
-        return { content: [{ type: "text", text: truncateResponse(text) }] };
+        return renderResult({
+          toolName: "gsc_top_queries",
+          title: `Top Queries by ${sortBy} ${params.sort_order} (${startDate} to ${endDate})`,
+          summaryLines: [`**${sorted.length} queries** (of ${rows.length} matched)`],
+          headers, rows: tableRows, jsonRows,
+          jsonMeta: { startDate, endDate, sortBy, sortOrder: params.sort_order },
+          responseFormat: params.response_format,
+          outputFormat: params.output_format,
+          outputPath: params.output_path,
+          emptyMessage: "No query data found for the specified date range.",
+        });
       } catch (error) {
         return { content: [{ type: "text", text: `Error: ${error instanceof Error ? error.message : String(error)}` }], isError: true };
       }
